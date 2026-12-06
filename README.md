@@ -327,6 +327,20 @@ A：`Ctrl+Alt+Space` 可能被其它软件（输入法、录屏工具）占用�
 A：本程序**不写注册表和计划任务**。需要自启时，自己把 `desktop_dial.pyw`（或 exe）的快捷方式放进
 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`。
 
+**Q：装到 `C:\Program Files` 后双击没反应，任务管理器里看到一个进程把单个核心跑满？**
+A：这是 **v1.1.0 及更早版本**的已知缺陷，**v1.1.1 已修复**。
+
+原因是启动时判定"程序目录能否写配置和日志"的探针用了 `tempfile.NamedTemporaryFile`：
+
+- 非提权进程写 `Program Files` 会被系统拒绝（`CreateFile` 返回 `ACCESS_DENIED`），本该立刻判定"不可写"；
+- 但 CPython 3.10 的 `tempfile._mkstemp_inner` 把 `PermissionError` 当成"临时文件名撞车"，换名重试，而它唯一的重试闸门是 `os.access(dir, os.W_OK)`；
+- Windows 上 `os.access` 只做属性位检查，不考虑 ACL 与 UAC 过滤令牌，于是对 `Program Files`、`C:\Windows` 这类目录常常误报"可写"；
+- 结果就是重试上限形同虚设（本机 `tempfile.TMP_MAX = 2147483647`，实测约 970 次/秒），一直空转到天荒地老；日志目录又是在这个判定之后才初始化，所以 `desktop_dial.log` 一行都不会写，表现就是"双击没反应 + 单核 100%"。
+
+v1.1.1 把探针改成直接 `open()` 建文件：权限不足时立刻抛 `PermissionError`，一次就返回 `False`，不做任何重试，随后正常回落到 `%APPDATA%\DesktopDial\`。
+
+**如果你的程序装在 `Program Files` 下**，有两个选择：升级到 v1.1.1（推荐），或者临时用管理员权限给安装目录授权：`icacls "安装目录" /grant "用户名:(OI)(CI)M"`。后者只是让目录真的可写，属于治标，代码隐患仍在，建议直接升级。
+
 **Q：能用于商业环境吗？**
 A：可以，**个人与企业都完全免费**。但本项目使用 PyQt5（GPLv3）开发，因此整体以 GPLv3 发布：你可以自由使用、修改、内部部署、再分发，再分发时须遵循 GPLv3（提供完整对应源码、保留版权与许可声明）。若你的产品需要闭源分发，需自行向 Riverbank 购买 PyQt 商业授权，或改用本项目的思路重写 UI 层。
 
@@ -373,3 +387,25 @@ GNU General Public License for more details.
 交互设计借鉴了饼菜单（Pie Menu）的经典研究，以及 PixPin、罗技环形菜单、Quicker 等产品在「方向投掷选择 + 甩出取消」上的手感处理。程序本身为独立实现，未使用任何上述产品的代码或素材。
 
 如果这个工具让您的桌面顺手了一点，欢迎 Star、提 Issue、提 PR。
+
+---
+
+## 十、更新记录
+
+### v1.1.1（2026-12-06）
+
+**修复：程序安装在 `C:\Program Files`（或 `Program Files (x86)`）下、以普通权限启动时，双击无反应且单个 CPU 核心被占满。**
+
+- 改动点：`desktop_dial.py` 的 `_dir_writable()`，把 `tempfile.NamedTemporaryFile` 探针换成 `open()` 探针（含 `finally` 清理探针文件）。
+- 根因：`tempfile._mkstemp_inner` 把 `PermissionError` 视为"文件名占用"而换名重试，重试闸门是 Windows 上不可靠的 `os.access(dir, os.W_OK)`（只看属性位，不看 ACL 与 UAC 过滤令牌），导致重试上限（`TMP_MAX = 2147483647`）形同虚设，启动阶段陷入近乎无限重试；又因日志初始化在 `data_dir()` 之后，故障时日志为空，现场表现为"双击没反应"。
+- 效果：目录不可写时一次 `open()` 即返回 `False`，随后正常回落到 `%APPDATA%\DesktopDial\`，不再消耗 CPU。
+- 实测：对同一拒绝写入的目录，旧实现重试到上限才放弃，新实现 1 次即返回，耗时约 1.5 ms；可写目录与 `Program Files` 下的目录判定结果均正确、无探针残留。
+
+### v1.1.0（2026-11-27）
+
+- 新增 aurora / neon 配色，扇区贴合优化，waveout 低延迟音效，设置页「关于」。
+- 首个在 README 中完整记录打包与发布流程的版本。
+
+### v1.0.2
+
+- 稳定性修复与配置项补充。

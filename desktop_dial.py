@@ -273,7 +273,7 @@ except Exception:  # pragma: no cover - 非 Windows
 
 APP_NAME = "DesktopDial"
 APP_TITLE = "桌面圆盘启动器"
-APP_VERSION = "1.1.0"                       # 版本号（设置 → 关于）
+APP_VERSION = "1.1.1"                       # 版本号（设置 → 关于）
 PROJECT_URL = "https://github.com/Jacky20260110/DesktopDial"   # GitHub 链接
 
 
@@ -318,18 +318,33 @@ def resource_path(*parts: str) -> str:
 
 
 def _dir_writable(path: str) -> bool:
-    """真实写一个临时文件来判断目录是否可写（临时文件由 NamedTemporaryFile 自行清理）。"""
+    """真实写一个探针文件来判断目录是否可写。
+
+    注意（v1.1.1 修复）：这里刻意不用 tempfile.NamedTemporaryFile。
+    在 Windows + Python 3.10 下，_mkstemp_inner 把 PermissionError 当成
+    「文件名被占用」而换名重试，且重试前只用 os.access(dir, os.W_OK) 做闸门；
+    UAC 过滤令牌会让 os.access 对 Program Files 这类目录误报为可写，
+    于是非提权启动时探测会近乎无限重试（本机 tempfile.TMP_MAX 为约 2.1e9，
+    实测约 970 次/秒），表现为双击后单核占满、日志一行不写、程序不出托盘。
+    换成 open() 探针：权限不足时 CreateFile 立即返回 ACCESS_DENIED，
+    open 直接抛 PermissionError，一次就返回 False，不做任何重试。
+    """
     try:
         os.makedirs(path, exist_ok=True)
     except OSError:
         return False
+    probe = os.path.join(path, ".write_probe_%d.tmp" % os.getpid())
     try:
-        with tempfile.NamedTemporaryFile(dir=path, prefix=".write_probe_", suffix=".tmp") as fh:
+        with open(probe, "wb") as fh:
             fh.write(b"ok")
-            fh.flush()
         return True
     except OSError:
         return False
+    finally:
+        try:
+            os.remove(probe)
+        except OSError:
+            pass
 
 
 _DATA_DIR_CACHE = ""
